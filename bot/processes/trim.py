@@ -1,10 +1,12 @@
 import os
 import time
+import asyncio
 import tempfile
 import logging
 import datetime
 
 from pyrogram.enums import ChatAction
+from pyrogram.errors import FloodWait
 from bot.config import Config
 from bot.utils import Utilities
 from bot.messages import Messages as ms
@@ -36,7 +38,13 @@ class TrimVideoProcess(BaseProcess):
 
     async def process(self):
         async def upload_notify(*args):
-            await self.client.send_chat_action(self.chat_id, ChatAction.UPLOAD_VIDEO)
+            try:
+                await self.client.send_chat_action(self.chat_id, ChatAction.UPLOAD_VIDEO)
+            except FloodWait as e:
+                log.warning("FloodWait in upload_notify: sleeping %s seconds", e.value)
+                await asyncio.sleep(e.value)
+            except Exception:
+                pass
 
         await self.set_media_message()
         await self.reply_message.edit_text(ms.PROCESSING_REQUEST)
@@ -153,20 +161,42 @@ class TrimVideoProcess(BaseProcess):
                 width, height = await Utilities.get_dimentions(trim_video_file)
                 await self.reply_message.edit_text(ms.TRIM_VIDEO_PROCESS_SUCCESS)
                 await upload_notify()
-                await self.media_message.reply_video(
-                    video=str(trim_video_file),
-                    quote=True,
-                    caption=ms.VIDEO_PROCESS_CAPTION.format(
+                try:
+                    sent = await self.media_message.reply_video(
+                        video=str(trim_video_file),
+                        quote=True,
+                        caption=ms.VIDEO_PROCESS_CAPTION.format(
+                            duration=request_duration,
+                            start=datetime.timedelta(seconds=start),
+                        ),
                         duration=request_duration,
-                        start=datetime.timedelta(seconds=start),
-                    ),
-                    duration=request_duration,
-                    width=width,
-                    height=height,
-                    thumb=thumb,
-                    supports_streaming=True,
-                    progress=upload_notify,
-                )
+                        width=width,
+                        height=height,
+                        thumb=thumb,
+                        supports_streaming=True,
+                        progress=upload_notify,
+                    )
+                except FloodWait as e:
+                    log.warning("FloodWait during reply_video: sleeping %s seconds", e.value)
+                    await asyncio.sleep(e.value)
+                    sent = await self.media_message.reply_video(
+                        video=str(trim_video_file),
+                        quote=True,
+                        caption=ms.VIDEO_PROCESS_CAPTION.format(
+                            duration=request_duration,
+                            start=datetime.timedelta(seconds=start),
+                        ),
+                        duration=request_duration,
+                        width=width,
+                        height=height,
+                        thumb=thumb,
+                        supports_streaming=True,
+                    )
+                except AttributeError as e:
+                    raise TrimVideoProcessFailure(
+                        for_user=ms.TRIM_VIDEO_PROCESS_FAILED,
+                        for_admin=f"Upload failed (file object was None): {e}",
+                    )
 
                 await self.reply_message.edit_text(
                     ms.PROCESS_UPLOAD_CONFIRM.format(
